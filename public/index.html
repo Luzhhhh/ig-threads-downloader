@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>IG / Threads 无水印下载</title>
+<style>
+  *{box-sizing:border-box} body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#faf7f5;color:#1c1c1e}
+  main{max-width:640px;margin:0 auto;padding:24px 16px 48px}
+  h1{font-size:28px;margin:8px 0} .sub{color:#6e6e73;line-height:1.6}
+  textarea{width:100%;min-height:56px;padding:14px;border:1px solid #ddd;border-radius:14px;font-size:16px;resize:vertical}
+  .row{display:flex;gap:10px;margin-top:12px}
+  button{border:0;border-radius:999px;padding:13px 18px;font-size:16px;font-weight:600;cursor:pointer}
+  .primary{flex:1;color:#fff;background:linear-gradient(90deg,#f9a826,#e1306c,#833ab4)}
+  .ghost{background:#fff;border:1px solid #ddd}
+  .err{color:#d70015;margin-top:12px;line-height:1.5}
+  .card{background:#fff;border-radius:18px;padding:16px;margin-top:18px;box-shadow:0 2px 14px rgba(0,0,0,.06)}
+  .meta{color:#6e6e73;font-size:14px;line-height:1.5;word-break:break-word}
+  .badge{display:inline-block;padding:2px 10px;border-radius:999px;color:#fff;font-size:12px;font-weight:700;vertical-align:2px}
+  .ig{background:linear-gradient(45deg,#f9a826,#e1306c,#833ab4)} .th{background:#000}
+  img,video{width:100%;border-radius:14px;margin-top:12px;display:block;background:#eee}
+  .save{width:100%;margin-top:10px;background:#1c1c1e;color:#fff}
+  details{margin-top:26px;background:#fff;border-radius:18px;padding:6px 16px;box-shadow:0 2px 14px rgba(0,0,0,.06)}
+  summary{padding:14px 0;font-weight:700;cursor:pointer}
+  .hist-item{padding:12px 0;border-top:1px solid #eee;display:flex;justify-content:space-between;gap:10px;align-items:center}
+  .hist-item button{padding:8px 14px;font-size:14px}
+  .del{color:#d70015;background:none;padding:8px}
+</style>
+</head>
+<body>
+<main>
+  <h1>IG / Threads 无水印下载</h1>
+  <p class="sub">在 IG 或 Threads 里复制帖子链接，粘贴到这里，就能下载无水印原图和视频，多图帖子会全部抓下来。仅支持公开帖子。</p>
+  <textarea id="input" placeholder="粘贴链接，分享文字里带链接也可以"></textarea>
+  <div class="row">
+    <button class="ghost" id="paste">粘贴链接</button>
+    <button class="primary" id="go">解析并下载</button>
+  </div>
+  <div class="err" id="err"></div>
+  <section id="result"></section>
+  <details id="historyBox">
+    <summary>过往记录 <span id="histCount"></span></summary>
+    <div id="history"></div>
+  </details>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const KEY = "ig-threads-history-v1";
+let current = null;
+function loadHistory(){ try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } }
+function saveHistory(list){ localStorage.setItem(KEY, JSON.stringify(list.slice(0, 50))); }
+function filename(post, item, i){
+  const d = new Date(post.at || Date.now());
+  const date = d.getFullYear() + String(d.getMonth()+1).padStart(2,"0") + String(d.getDate()).padStart(2,"0");
+  const who = (post.author || post.handle || post.platform || "media").replace(/[^\w-]/g, "");
+  return who + "_" + date + "_" + (i+1) + "." + (item.type === "video" ? "mp4" : "jpg");
+}
+function proxyUrl(post, item, i){
+  return "/api/proxy?url=" + encodeURIComponent(item.url) + "&name=" + encodeURIComponent(filename(post, item, i));
+}
+async function fetchFile(post, item, i){
+  const res = await fetch(proxyUrl(post, item, i));
+  if (!res.ok) throw new Error("下载失败，链接可能已过期，重新解析一次。");
+  const blob = await res.blob();
+  return new File([blob], filename(post, item, i), { type: item.type === "video" ? "video/mp4" : "image/jpeg" });
+}
+async function saveOne(post, item, i, btn){
+  const old = btn.textContent; btn.disabled = true; btn.textContent = "准备中…";
+  try {
+    const file = await fetchFile(post, item, i);
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file] });
+    } else {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    }
+  } catch (e) { if (e.name !== "AbortError") $("err").textContent = e.message; }
+  btn.disabled = false; btn.textContent = old;
+}
+async function saveAll(post, btn){
+  const old = btn.textContent; btn.disabled = true; btn.textContent = "准备中…";
+  try {
+    const files = [];
+    for (let i = 0; i < post.media.length; i++) files.push(await fetchFile(post, post.media[i], i));
+    if (navigator.canShare && navigator.canShare({ files })) await navigator.share({ files });
+    else for (const f of files) { const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); }
+  } catch (e) { if (e.name !== "AbortError") $("err").textContent = e.message; }
+  btn.disabled = false; btn.textContent = old;
+}
+function renderPost(post, mount){
+  const badge = post.platform === "threads" ? '<span class="badge th">Threads</span>' : '<span class="badge ig">IG</span>';
+  const card = document.createElement("div"); card.className = "card";
+  card.innerHTML = "<div><strong>@" + (post.author || post.handle || "未知") + "</strong> " + badge + "</div>" +
+    '<div class="meta">' + (post.caption || "").replace(/</g,"&lt;") + "</div>";
+  if (post.media.length > 1) {
+    const all = document.createElement("button"); all.className = "save";
+    all.textContent = "全部存到相册（" + post.media.length + " 个）";
+    all.onclick = () => saveAll(post, all); card.appendChild(all);
+  }
+  post.media.forEach((item, i) => {
+    const el = document.createElement(item.type === "video" ? "video" : "img");
+    el.src = proxyUrl(post, item, i);
+    if (item.type === "video") { el.controls = true; el.playsInline = true; el.preload = "metadata"; }
+    else el.loading = "lazy";
+    card.appendChild(el);
+    const btn = document.createElement("button"); btn.className = "save";
+    btn.textContent = item.type === "video" ? "把视频存到相册" : "把第 " + (i+1) + " 张存到相册";
+    btn.onclick = () => saveOne(post, item, i, btn); card.appendChild(btn);
+  });
+  mount.innerHTML = ""; mount.appendChild(card);
+}
+function renderHistory(){
+  const list = loadHistory();
+  $("histCount").textContent = list.length ? list.length + " 条" : "";
+  const box = $("history"); box.innerHTML = list.length ? "" : '<p class="meta">还没有记录。</p>';
+  list.forEach((post, idx) => {
+    const row = document.createElement("div"); row.className = "hist-item";
+    row.innerHTML = "<span>@" + (post.author || post.handle || "未知") + " · " + post.media.length + " 个文件</span>";
+    const open = document.createElement("button"); open.className = "ghost"; open.textContent = "打开";
+    open.onclick = () => { current = post; renderPost(post, $("result")); window.scrollTo({top:0,behavior:"smooth"}); };
+    const del = document.createElement("button"); del.className = "del"; del.textContent = "删除";
+    del.onclick = () => { const l = loadHistory(); l.splice(idx,1); saveHistory(l); renderHistory(); };
+    const wrap = document.createElement("span"); wrap.append(open, del); row.appendChild(wrap); box.appendChild(row);
+  });
+}
+$("paste").onclick = async () => {
+  try { $("input").value = await navigator.clipboard.readText(); }
+  catch { $("err").textContent = "读不到剪贴板，长按输入框手动粘贴吧。"; }
+};
+$("go").onclick = async () => {
+  const text = $("input").value.trim();
+  $("err").textContent = "";
+  if (!text) { $("err").textContent = "请先粘贴链接。"; return; }
+  $("go").disabled = true; $("go").textContent = "解析中…";
+  try {
+    const res = await fetch("/api/resolve", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ text }) });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "解析失败，请稍后再试。");
+    current = Object.assign({}, data, { at: Date.now() });
+    renderPost(current, $("result"));
+    const list = loadHistory().filter(p => !(p.platform === current.platform && p.code === current.code));
+    list.unshift(current); saveHistory(list); renderHistory();
+  } catch (e) { $("err").textContent = e.message; }
+  $("go").disabled = false; $("go").textContent = "解析并下载";
+};
+renderHistory();
+</script>
+</body>
+</html>
