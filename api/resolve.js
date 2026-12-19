@@ -1,12 +1,13 @@
-// 解析 IG / Threads 公开帖子链接，返回媒体直链 JSON。
-// 原理：抓取平台公开的 embed 页面 HTML，从中提取 CDN 媒体 URL。
+// 解析 IG / Threads / 抖音 / 小红书公开帖子链接，返回媒体直链 JSON。
+// 原理：抓取平台公开页面（embed / 分享页）HTML 中的结构化数据提取 CDN 媒体 URL。
+// 抖音视频用 play 接口（非 playwm）即无水印，并请求 1080p 最高档。
 // 不需要任何账号或密钥。仅支持公开帖子。
 const UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 
 function extractUrl(text) {
   if (!text) return null;
-  const m = String(text).match(/https?:\/\/[^\s"'<>，。、）)]+/i);
+  const m = String(text).match(/https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/i);
   return m ? m[0].replace(/[.,;]+$/, "") : null;
 }
 
@@ -23,6 +24,19 @@ function parseInput(text) {
     const m = path.match(/^\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/);
     if (m) return { platform: "instagram", code: m[1] };
     return null;
+  }
+  if (host === "douyin.com" || host.endsWith(".douyin.com") || host === "iesdouyin.com") {
+    let m = path.match(/^\/(?:video|note)\/(\d+)/) || path.match(/^\/share\/(?:video|note)\/(\d+)/);
+    if (m) return { platform: "douyin", code: m[1] };
+    return { platform: "douyin", short: true, url };
+  }
+  if (host === "xhslink.com" || host.endsWith(".xhslink.com")) {
+    return { platform: "xiaohongshu", short: true, url };
+  }
+  if (host === "xiaohongshu.com" || host.endsWith(".xiaohongshu.com") || host === "rednote.com" || host.endsWith(".rednote.com")) {
+    const m = path.match(/^\/(?:explore|discovery\/item)\/([0-9a-fA-F]{24})/);
+    if (m) return { platform: "xiaohongshu", code: m[1], url };
+    return { platform: "xiaohongshu", short: true, url };
   }
   if (host === "threads.com" || host === "threads.net") {
     let m = path.match(/^\/@([^/]+)\/post\/([A-Za-z0-9_-]+)/);
@@ -42,21 +56,21 @@ async function fetchText(url, opts = {}) {
   return res;
 }
 
-// Threads share/t 短链接：逐跳跟随重定向，找出真实帖子链接
-async function resolveThreadsShort(url) {
+// 短链接（Threads share / 抖音 v.douyin.com / 小红书 xhslink）：逐跳跟随重定向找真实帖子
+async function resolveShort(url) {
   let current = url;
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 10; i++) {
+    const parsed = parseInput(current);
+    if (parsed && parsed.code) return { ...parsed, url: current };
     const res = await fetchText(current, { redirect: "manual" });
     const loc = res.headers.get("location");
-    const parsed = parseInput(current);
-    if (parsed && parsed.handle) return parsed;
     if (!loc) break;
     current = new URL(loc, current).toString();
-    const p2 = parseInput(current);
-    if (p2 && p2.handle) return p2;
   }
-  return null;
+  const parsed = parseInput(current);
+  return parsed && parsed.code ? { ...parsed, url: current } : null;
 }
+const resolveThreadsShort = resolveShort;
 
 function unescapeHtml(s) {
   return s
@@ -127,7 +141,158 @@ function extractMeta(html) {
   return { author, caption };
 }
 
+
+// ---------- 抖音 ----------
+function findDeep(obj, pred, depth = 0) {
+  if (!obj || typeof obj !== "object" || depth > 12) return null;
+  if (pred(obj)) return obj;
+  for (const v of Object.values(obj)) {
+    const r = findDeep(v, pred, depth + 1);
+    if (r) return r;
+  }
+  return null;
+}
+
+function parseRouterData(html) {
+  const m = html.match(/window\._ROUTER_DATA\s*=\s*(\{[\s\S]*?\})<\/script>/);
+  if (!m) return null;
+  try { return JSON.parse(m[1]); } catch { return null; }
+}
+
+async function resolveDouyin(parsed) {
+  let lastErr = null;
+  for (const kind of ["video", "note"]) {
+    try {
+      const res = await fetchText(`https://www.iesdouyin.com/share/${kind}/${parsed.code}/`);
+      if (!res.ok) { lastErr = `HTTP ${res.status}`; continue; }
+      const data = parseRouterData(await res.text());
+      const item = data && findDeep(data, o => o && (o.aweme_id || o.desc !== undefined) && (o.video || o.images));
+      if (!item) { lastErr = "分享页里没找到作品数据"; continue; }
+      const media = [];
+      if (Array.isArray(item.images) && item.images.length) {
+        for (const img of item.images) {
+          const urls = (img.url_list || []).filter(Boolean);
+          if (!urls.length) continue;
+          // 优先原图域名/大图：取 url_list 里分辨率参数最大的
+          const best = urls.slice().sort((a, b) => b.length - a.length)[0];
+          media.push({ type: "image", url: best, width: img.width || null, height: img.height || null });
+        }
+      }
+      const v = item.video;
+      if (v && (v.play_addr || v.bit_rate)) {
+        let url = null, width = v.width || null, height = v.height || null;
+        if (Array.isArray(v.bit_rate) && v.bit_rate.length) {
+          const top = v.bit_rate.slice().sort((a, b) => (b.bit_rate || 0) - (a.bit_rate || 0))[0];
+          url = top.play_addr && top.play_addr.url_list && top.play_addr.url_list[0];
+          width = (top.play_addr && top.play_addr.width) || width;
+          height = (top.play_addr && top.play_addr.height) || height;
+        }
+        if (!url && v.play_addr && v.play_addr.uri) {
+          // play（非 playwm）= 无水印；ratio=1080p 请求最高档，源视频更低时自动降档
+          url = `https://aweme.snssdk.com/aweme/v1/play/?video_id=${encodeURIComponent(v.play_addr.uri)}&ratio=1080p&line=0`;
+        } else if (url) {
+          url = url.replace("/playwm/", "/play/");
+        }
+        if (url) media.unshift({ type: "video", url, width, height });
+      }
+      if (media.length) {
+        return {
+          author: (item.author && item.author.nickname) || null,
+          caption: item.desc || null,
+          media,
+        };
+      }
+      lastErr = "没提取到媒体";
+    } catch (e) { lastErr = e.message; }
+  }
+  throw new Error(lastErr || "抖音解析失败");
+}
+
+// ---------- 小红书 ----------
+const DESKTOP_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+
+function parseInitialState(html) {
+  const m = html.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\})<\/script>/);
+  if (!m) return null;
+  try { return JSON.parse(m[1].replace(/:undefined/g, ":null")); } catch { return null; }
+}
+
+// 小红书图片升清：去掉 !nd_xxx 缩放后缀和 imageView2 参数，拿原图
+function xhsHdImage(url) {
+  if (!url) return url;
+  let u = url.startsWith("//") ? "https:" + url : url;
+  u = u.replace(/!nd_[^/?]+/, "").replace(/([?&])imageView2[^&]*/g, "$1").replace(/[?&]$/, "");
+  return u;
+}
+
+async function resolveXiaohongshu(parsed) {
+  const token = (() => { try { return new URL(parsed.url || "").search; } catch { return ""; } })();
+  const urls = [...new Set([
+    parsed.url,
+    `https://www.xiaohongshu.com/explore/${parsed.code}${token}`,
+    `https://www.xiaohongshu.com/discovery/item/${parsed.code}${token}`,
+  ].filter(Boolean))];
+  let lastErr = null;
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, {
+        headers: { "User-Agent": DESKTOP_UA, "Accept-Language": "zh-CN,zh;q=0.9" },
+      });
+      if (!res.ok) { lastErr = `HTTP ${res.status}`; continue; }
+      const html = await res.text();
+      if (/error_code=30|安全限制|访问链接异常|当前笔记暂时无法浏览/.test(html) && !html.includes("imageList")) {
+        lastErr = "小红书拦截了无令牌访问";
+        continue;
+      }
+      const state = parseInitialState(html);
+      const note = state && findDeep(state, o => o && Array.isArray(o.imageList) && (o.title !== undefined || o.desc !== undefined));
+      const media = [];
+      if (note) {
+        for (const img of note.imageList || []) {
+          let best = null;
+          if (Array.isArray(img.infoList) && img.infoList.length) {
+            const dft = img.infoList.find(i => i.imageScene === "WB_DFT") || img.infoList[img.infoList.length - 1];
+            best = dft && dft.url;
+          }
+          best = best || img.urlDefault || img.urlPre || img.url;
+          if (best) media.push({ type: "image", url: xhsHdImage(best), width: img.width || null, height: img.height || null });
+        }
+        const stream = note.video && note.video.media && note.video.media.stream;
+        if (stream) {
+          const all = [...(stream.h264 || []), ...(stream.h265 || []), ...(stream.av1 || [])];
+          if (all.length) {
+            const top = all.slice().sort((a, b) =>
+              ((b.avgBitrate || b.videoBitrate || 0) - (a.avgBitrate || a.videoBitrate || 0)))[0];
+            const vurl = top.masterUrl || (top.backupUrls && top.backupUrls[0]);
+            if (vurl) media.unshift({ type: "video", url: vurl, width: top.width || null, height: top.height || null });
+          }
+        }
+        if (media.length) {
+          return {
+            author: (note.user && (note.user.nickname || note.user.nickName)) || null,
+            caption: [note.title, note.desc].filter(Boolean).join(" ") || null,
+            media,
+          };
+        }
+      }
+      // og 兜底（排除平台默认图）
+      const og = unescapeHtml(html).match(/property="og:image"\s+content="([^"]+)"/);
+      if (og && !/fe-platform|rednotecdn\.com\/fe/.test(og[1])) {
+        return { author: null, caption: null, media: [{ type: "image", url: xhsHdImage(og[1]), width: null, height: null }] };
+      }
+      lastErr = "页面里没找到笔记数据";
+    } catch (e) { lastErr = e.message; }
+  }
+  throw new Error(
+    (lastErr || "小红书解析失败") +
+    "。小红书需要带令牌的分享链接：在小红书 App 里点分享→复制链接，把整段文字粘贴过来再试。"
+  );
+}
+
 async function resolvePost(parsed) {
+  if (parsed.platform === "douyin") return resolveDouyin(parsed);
+  if (parsed.platform === "xiaohongshu") return resolveXiaohongshu(parsed);
   const urls =
     parsed.platform === "instagram"
       ? [
@@ -171,13 +336,13 @@ async function handler(req, res) {
   if (!parsed) {
     return res.status(400).json({
       ok: false,
-      error: "没认出这是链接。请粘贴 IG 帖子链接（instagram.com/p/…）或 Threads 帖子/分享链接（threads.com/@…/post/… 或 threads.com/share/…）。",
+      error: "没认出这是链接。支持 IG、Threads、抖音、小红书的帖子/分享链接，分享文字整段粘贴也可以。",
     });
   }
   try {
     if (parsed.short) {
-      const real = await resolveThreadsShort(parsed.url);
-      if (!real) return res.status(404).json({ ok: false, error: "这个 Threads 分享链接打不开，帖子可能已删除或设为私密。" });
+      const real = await resolveShort(parsed.url);
+      if (!real) return res.status(404).json({ ok: false, error: "这个分享链接打不开，帖子可能已删除或设为私密。" });
       parsed = real;
     }
     const result = await resolvePost(parsed);
@@ -193,7 +358,7 @@ async function handler(req, res) {
   } catch (e) {
     return res.status(502).json({
       ok: false,
-      error: "解析失败：帖子可能是私密/已删除，或平台临时限流。确认是公开帖子后稍等一会儿再试。",
+      error: parsed.platform === "xiaohongshu" ? e.message : "解析失败：帖子可能是私密/已删除，或平台临时限流。确认是公开帖子后稍等一会儿再试。",
       detail: e.message,
     });
   }
@@ -203,3 +368,4 @@ module.exports = handler;
 module.exports.parseInput = parseInput;
 module.exports.extractUrl = extractUrl;
 module.exports.extractMedia = extractMedia;
+module.exports.xhsHdImage = xhsHdImage;

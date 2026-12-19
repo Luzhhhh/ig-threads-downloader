@@ -1,6 +1,6 @@
 // 代理下载媒体：解决跨域，并给出正确的文件名和类型，
 // 这样 iPhone 上存下来是正规 .jpg / .mp4，能进相册。
-const ALLOWED_HOST = /(^|\.)(cdninstagram\.com|fbcdn\.net|instagram\.com|threads\.com|threads\.net)$/i;
+const ALLOWED_HOST = /(^|\.)(cdninstagram\.com|fbcdn\.net|instagram\.com|threads\.com|threads\.net|douyin\.com|iesdouyin\.com|snssdk\.com|zjcdn\.com|douyinvod\.com|byteimg\.com|douyinpic\.com|douyinstatic\.com|amemv\.com|xhscdn\.com|rednotecdn\.com|xiaohongshu\.com|rednote\.com)$/i;
 
 function safeName(name, fallback) {
   const clean = String(name || "").replace(/[^\w\u4e00-\u9fa5.-]+/g, "_").slice(0, 80);
@@ -13,19 +13,23 @@ async function handler(req, res) {
   let target;
   try { target = new URL(url); } catch { return res.status(400).json({ ok: false, error: "链接格式不对。" }); }
   if (target.protocol !== "https:" || !ALLOWED_HOST.test(target.hostname)) {
-    return res.status(403).json({ ok: false, error: "只允许下载 IG/Threads 的媒体文件。" });
+    return res.status(403).json({ ok: false, error: "只允许下载 IG/Threads/抖音/小红书的媒体文件。" });
   }
   try {
     const upstream = await fetch(target.toString(), {
       headers: {
         "User-Agent":
           "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
-        Referer: "https://www.instagram.com/",
+        Referer: /douyin|snssdk|zjcdn|byteimg|amemv/.test(target.hostname)
+          ? "https://www.douyin.com/"
+          : /xhscdn|rednote|xiaohongshu/.test(target.hostname)
+            ? "https://www.xiaohongshu.com/"
+            : "https://www.instagram.com/",
       },
     });
     if (!upstream.ok) return res.status(502).json({ ok: false, error: `下载失败（HTTP ${upstream.status}），链接可能已过期，重新解析一次。` });
 
-    const isVideo = /\.mp4(\?|$)/i.test(target.pathname) || (upstream.headers.get("content-type") || "").includes("video");
+    const isVideo = /\.mp4(\?|$)/i.test(target.pathname) || /\/aweme\/v1\/play/.test(target.pathname) || (upstream.headers.get("content-type") || "").includes("video");
     const ext = isVideo ? "mp4" : "jpg";
     const filename = safeName(req.query.name, `media.${ext}`);
     const finalName = filename.toLowerCase().endsWith("." + ext) ? filename : `${filename}.${ext}`;
