@@ -19,7 +19,7 @@
   .badge{display:inline-block;padding:2px 10px;border-radius:999px;color:#fff;font-size:12px;font-weight:700;vertical-align:2px}
   .ig{background:linear-gradient(45deg,#f9a826,#e1306c,#833ab4)} .th{background:#000} .dy{background:#161823} .xhs{background:#ff2442}
   img,video{width:100%;border-radius:14px;margin-top:12px;display:block;background:#eee}
-  .save{width:100%;margin-top:10px;background:#1c1c1e;color:#fff}
+  .save{width:100%;margin-top:10px;background:#1c1c1e;color:#fff} .save:disabled{opacity:.45;cursor:default}
   details{margin-top:26px;background:#fff;border-radius:18px;padding:6px 16px;box-shadow:0 2px 14px rgba(0,0,0,.06)}
   summary{padding:14px 0;font-weight:700;cursor:pointer}
   .hist-item{padding:12px 0;border-top:1px solid #eee;display:flex;justify-content:space-between;gap:10px;align-items:center}
@@ -64,29 +64,43 @@ async function fetchFile(post, item, i){
   const blob = await res.blob();
   return new File([blob], filename(post, item, i), { type: item.type === "video" ? "video/mp4" : "image/jpeg" });
 }
-async function saveOne(post, item, i, btn){
-  const old = btn.textContent; btn.disabled = true; btn.textContent = "准备中…";
-  try {
-    const file = await fetchFile(post, item, i);
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({ files: [file] });
-    } else {
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(file); a.download = file.name; a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    }
-  } catch (e) { if (e.name !== "AbortError") $("err").textContent = e.message; }
-  btn.disabled = false; btn.textContent = old;
+let saving = false;
+function setSaveButtons(disabled, activeBtn){
+  document.querySelectorAll("button.save").forEach(b => {
+    if (!b.dataset.label) b.dataset.label = b.textContent;
+    b.disabled = disabled;
+    b.textContent = disabled && b === activeBtn ? "准备中…" : b.dataset.label;
+  });
 }
-async function saveAll(post, btn){
-  const old = btn.textContent; btn.disabled = true; btn.textContent = "准备中…";
+function handleSaveError(e){
+  if (e.name === "AbortError") return; // 用户取消分享，静默
+  if (e.name === "InvalidStateError") { $("err").textContent = "分享窗口已经打开了，先完成上一次保存再点。"; return; }
+  $("err").textContent = /[\u4e00-\u9fff]/.test(e.message || "") ? e.message : "保存失败，请稍后再试。";
+}
+async function doSave(btn, makeFiles){
+  if (saving) return;
+  saving = true; $("err").textContent = ""; setSaveButtons(true, btn);
   try {
+    const files = await makeFiles();
+    if (navigator.canShare && navigator.canShare({ files })) await navigator.share({ files });
+    else for (const f of files) { const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+  } catch (e) { handleSaveError(e); }
+  finally { saving = false; setSaveButtons(false); }
+}
+function saveOne(post, item, i, btn){ return doSave(btn, async () => [await fetchFile(post, item, i)]); }
+function saveAll(post, btn){
+  return doSave(btn, async () => {
     const files = [];
     for (let i = 0; i < post.media.length; i++) files.push(await fetchFile(post, post.media[i], i));
-    if (navigator.canShare && navigator.canShare({ files })) await navigator.share({ files });
-    else for (const f of files) { const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); }
-  } catch (e) { if (e.name !== "AbortError") $("err").textContent = e.message; }
-  btn.disabled = false; btn.textContent = old;
+    return files;
+  });
+}
+function mediaSummary(post){
+  const videos = post.media.filter(m => m.type === "video").length;
+  const images = post.media.length - videos;
+  if (videos && images) return videos + " 个视频 + " + images + ((post.platform === "douyin" || post.platform === "xiaohongshu") ? " 张封面图" : " 张图");
+  if (videos) return videos + " 个视频";
+  return images + " 张图";
 }
 function renderPost(post, mount){
   const badges = {threads:'<span class="badge th">Threads</span>', douyin:'<span class="badge dy">抖音</span>', xiaohongshu:'<span class="badge xhs">小红书</span>'};
@@ -96,7 +110,7 @@ function renderPost(post, mount){
     '<div class="meta">' + (post.caption || "").replace(/</g,"&lt;") + "</div>";
   if (post.media.length > 1) {
     const all = document.createElement("button"); all.className = "save";
-    all.textContent = "全部存到相册（" + post.media.length + " 个）";
+    all.textContent = "全部存到相册（" + mediaSummary(post) + "）";
     all.onclick = () => saveAll(post, all); card.appendChild(all);
   }
   post.media.forEach((item, i) => {
@@ -106,7 +120,11 @@ function renderPost(post, mount){
     else el.loading = "lazy";
     card.appendChild(el);
     const btn = document.createElement("button"); btn.className = "save";
-    btn.textContent = item.type === "video" ? "把视频存到相册" : "把第 " + (i+1) + " 张存到相册";
+    const hasVideo = (post.platform === "douyin" || post.platform === "xiaohongshu") && post.media.some(m => m.type === "video");
+    const imgIndex = post.media.slice(0, i + 1).filter(m => m.type !== "video").length;
+    btn.textContent = item.type === "video" ? "把视频存到相册"
+      : hasVideo ? "把封面图存到相册"
+      : "把第 " + imgIndex + " 张存到相册";
     btn.onclick = () => saveOne(post, item, i, btn); card.appendChild(btn);
   });
   mount.innerHTML = ""; mount.appendChild(card);
