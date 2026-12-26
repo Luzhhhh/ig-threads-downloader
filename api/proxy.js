@@ -1,6 +1,6 @@
 // 代理下载媒体：解决跨域，并给出正确的文件名和类型，
 // 这样 iPhone 上存下来是正规 .jpg / .mp4，能进相册。
-const ALLOWED_HOST = /(^|\.)(cdninstagram\.com|fbcdn\.net|instagram\.com|threads\.com|threads\.net|douyin\.com|iesdouyin\.com|snssdk\.com|zjcdn\.com|douyinvod\.com|byteimg\.com|douyinpic\.com|douyinstatic\.com|amemv\.com|xhscdn\.com|rednotecdn\.com|xiaohongshu\.com|rednote\.com)$/i;
+const ALLOWED_HOST = /(^|\.)(cdninstagram\.com|fbcdn\.net|instagram\.com|threads\.com|threads\.net|douyin\.com|iesdouyin\.com|snssdk\.com|zjcdn\.com|douyinvod\.com|byteimg\.com|douyinpic\.com|douyinstatic\.com|amemv\.com|xhscdn\.com|rednotecdn\.com|xiaohongshu\.com|rednote\.com|twimg\.com)$/i;
 
 function safeName(name, fallback) {
   const clean = String(name || "").replace(/[^\w\u4e00-\u9fa5.-]+/g, "_").slice(0, 80);
@@ -13,7 +13,7 @@ async function handler(req, res) {
   let target;
   try { target = new URL(url); } catch { return res.status(400).json({ ok: false, error: "链接格式不对。" }); }
   if (target.protocol !== "https:" || !ALLOWED_HOST.test(target.hostname)) {
-    return res.status(403).json({ ok: false, error: "只允许下载 IG/Threads/抖音/小红书的媒体文件。" });
+    return res.status(403).json({ ok: false, error: "只允许下载 IG/Threads/X/抖音/小红书的媒体文件。" });
   }
   try {
     const upstream = await fetch(target.toString(), {
@@ -24,6 +24,8 @@ async function handler(req, res) {
           ? "https://www.douyin.com/"
           : /xhscdn|rednote|xiaohongshu/.test(target.hostname)
             ? "https://www.xiaohongshu.com/"
+            : /twimg/.test(target.hostname)
+              ? "https://x.com/"
             : "https://www.instagram.com/",
       },
     });
