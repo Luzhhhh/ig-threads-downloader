@@ -45,7 +45,8 @@ function parseInput(text) {
   }
   if (host === "t.co") return { platform: "x", short: true, url };
   if (host === "weibo.com" || host === "m.weibo.cn" || host === "weibo.cn" || host.endsWith(".weibo.com")) {
-    let m = path.match(/^\/status\/(\w+)/) || path.match(/^\/\d+\/([A-Za-z0-9]+)/) || path.match(/^\/detail\/(\w+)/);
+    // detail 必须排在 uid/bid 之前，否则 /2/detail/<id> 会把 "detail" 误认成帖子 id
+    let m = path.match(/^\/(?:\d+\/)?detail\/(\w+)/) || path.match(/^\/status\/(\w+)/) || path.match(/^\/\d+\/([A-Za-z0-9]+)/);
     if (m) return { platform: "weibo", code: m[1], url };
     return { platform: "weibo", short: true, url };
   }
@@ -355,54 +356,188 @@ function weiboOrig(url) {
   u = u.replace(/\/(thumbnail|bmiddle|mw690|mw1024|large|orj360|orj480|orj720|orj1080)\//, "/orignal/");
   return u;
 }
+async function weiboVisitorCookie() {
+  // 微博对无 cookie 的服务器请求一律跳访客验证。走官方访客流程拿 SUB/SUBP，
+  // 不需要任何账号。失败返回 null，调用方继续走无 cookie 兜底。
+  const deskUA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+  try {
+    const fp = JSON.stringify({
+      os: "1",
+      browser: "Chrome124,0,0,0",
+      fonts: "undefined",
+      screenInfo: "1920*1080*24",
+      plugins:
+        "Portable Document Format::internal-pdf-viewer::Chrome PDF Plugin|::mhjfbmdgcfjbbpaeojofohoefgiehjai::Chrome PDF Viewer",
+    });
+    const r1 = await fetch("https://passport.weibo.com/visitor/genvisitor", {
+      method: "POST",
+      headers: {
+        "User-Agent": deskUA,
+        "Content-Type": "application/x-www-form-urlencoded",
+        Referer: "https://passport.weibo.com/visitor/visitor?entry=miniblog&a=enter&url=https%3A%2F%2Fweibo.com%2F&domain=weibo.com&ua=php-sso_sdk_client-0.6.36&_rand=0.1",
+      },
+      body: new URLSearchParams({ cb: "gen_callback", fp }),
+    });
+    const t1 = await r1.text();
+    const tid = (t1.match(/"tid":"([^"]+)"/) || [])[1];
+    if (!tid) return null;
+    const url =
+      "https://passport.weibo.com/visitor/visitor?a=incarnate&t=" +
+      encodeURIComponent(tid) +
+      "&w=2&c=095&gc=&cb=cross_domain&from=weibo&_rand=" +
+      Math.random();
+    const r2 = await fetch(url, {
+      headers: { "User-Agent": deskUA, Referer: "https://passport.weibo.com/" },
+    });
+    const t2 = await r2.text();
+    const sub = (t2.match(/"sub":"([^"]+)"/) || [])[1];
+    const subp = (t2.match(/"subp":"([^"]+)"/) || [])[1];
+    if (!sub) return null;
+    return "SUB=" + sub + (subp ? "; SUBP=" + subp : "");
+  } catch {
+    return null;
+  }
+}
+
+function weiboStatusToMedia(status) {
+  const media = [];
+  if (!status) return media;
+  // weibo.com/ajax 结构：pic_ids + pic_infos[pid].{large,original}
+  if (status.pic_infos && Array.isArray(status.pic_ids)) {
+    for (const pid of status.pic_ids) {
+      const info = status.pic_infos[pid] || {};
+      const raw =
+        (info.original && info.original.url) ||
+        (info.large && info.large.url) ||
+        `https://wx1.sinaimg.cn/large/${pid}.jpg`;
+      media.push({
+        type: "image",
+        url: weiboOrig(raw),
+        width: (info.large && info.large.width) || null,
+        height: (info.large && info.large.height) || null,
+      });
+    }
+  }
+  // m.weibo.cn 结构：pics[]
+  if (!media.length) {
+    for (const pic of status.pics || []) {
+      const raw =
+        (pic.large && pic.large.url) ||
+        pic.url ||
+        (pic.pid && `https://wx1.sinaimg.cn/large/${pic.pid}.jpg`);
+      if (raw)
+        media.push({
+          type: "image",
+          url: weiboOrig(raw),
+          width: (pic.large && pic.large.geo && pic.large.geo.width) || null,
+          height: (pic.large && pic.large.geo && pic.large.geo.height) || null,
+        });
+    }
+  }
+  if (!media.length && Array.isArray(status.pic_ids)) {
+    for (const pid of status.pic_ids)
+      media.push({ type: "image", url: `https://wx1.sinaimg.cn/orignal/${pid}.jpg`, width: null, height: null });
+  }
+  const pi = status.page_info;
+  if (pi && pi.media_info) {
+    const v =
+      pi.media_info.stream_url_hd ||
+      pi.media_info.mp4_hd_url ||
+      pi.media_info.stream_url ||
+      pi.media_info.mp4_sd_url;
+    if (v)
+      media.unshift({
+        type: "video",
+        url: v,
+        width: null,
+        height: null,
+        thumbnail: pi.page_pic && pi.page_pic.url,
+      });
+  }
+  return media;
+}
+
 async function resolveWeibo(parsed) {
-  const headers = { "User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9", Referer: "https://m.weibo.cn/" };
-  const urls = [
-    `https://m.weibo.cn/statuses/show?id=${parsed.code}`,
-    `https://m.weibo.cn/api/statuses/show?id=${parsed.code}`,
-    `https://m.weibo.cn/status/${parsed.code}`,
+  const cookie = await weiboVisitorCookie();
+  const deskUA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+  const attempts = [
+    {
+      url: `https://weibo.com/ajax/statuses/show?id=${parsed.code}`,
+      headers: {
+        "User-Agent": deskUA,
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        Referer: `https://weibo.com/detail/${parsed.code}`,
+        ...(cookie ? { Cookie: cookie } : {}),
+      },
+    },
+    {
+      url: `https://m.weibo.cn/statuses/show?id=${parsed.code}`,
+      headers: {
+        "User-Agent": UA,
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        Referer: "https://m.weibo.cn/",
+        ...(cookie ? { Cookie: cookie } : {}),
+      },
+    },
+    {
+      url: `https://m.weibo.cn/status/${parsed.code}`,
+      headers: {
+        "User-Agent": UA,
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        Referer: "https://m.weibo.cn/",
+        ...(cookie ? { Cookie: cookie } : {}),
+      },
+    },
   ];
   let lastErr = null;
-  for (const url of urls) {
+  for (const attempt of attempts) {
     try {
-      const res = await fetch(url, { headers });
-      if (!res.ok) { lastErr = `HTTP ${res.status}`; continue; }
+      const res = await fetch(attempt.url, { headers: attempt.headers });
+      if (!res.ok) {
+        lastErr = `HTTP ${res.status}`;
+        continue;
+      }
       const text = await res.text();
       let data = null;
-      try { data = JSON.parse(text); } catch {}
+      try {
+        data = JSON.parse(text);
+      } catch {}
       const status = data && (data.data || data);
-      const media = [];
-      if (status && (status.pics || status.pic_ids || status.page_info)) {
-        for (const pic of status.pics || []) {
-          const raw = (pic.large && pic.large.url) || pic.url || (pic.pid && `https://wx1.sinaimg.cn/large/${pic.pid}.jpg`);
-          if (raw) media.push({ type: "image", url: weiboOrig(raw), width: (pic.large && pic.large.geo && pic.large.geo.width) || null, height: (pic.large && pic.large.geo && pic.large.geo.height) || null });
-        }
-        if (!media.length && Array.isArray(status.pic_ids)) {
-          for (const pid of status.pic_ids) media.push({ type: "image", url: `https://wx1.sinaimg.cn/orignal/${pid}.jpg`, width: null, height: null });
-        }
-        const pi = status.page_info;
-        if (pi && pi.media_info) {
-          const v = pi.media_info.stream_url_hd || pi.media_info.stream_url || pi.media_info.mp4_hd_url || pi.media_info.mp4_sd_url;
-          if (v) media.unshift({ type: "video", url: v, width: null, height: null, thumbnail: pi.page_pic && pi.page_pic.url });
-        }
-        if (media.length) {
-          return { author: status.user && status.user.screen_name, caption: String(status.text || "").replace(/<[^>]+>/g, "").slice(0, 300) || null, media };
-        }
+      const media = weiboStatusToMedia(status);
+      if (media.length) {
+        return {
+          author: status.user && status.user.screen_name,
+          caption:
+            String(status.text_raw || status.text || "")
+              .replace(/<[^>]+>/g, "")
+              .slice(0, 300) || null,
+          media,
+        };
       }
       // HTML 兜底：提取 sinaimg 图片并升原图，去重
       const seen = new Set();
-      for (const m of unescapeHtml(text).matchAll(/https?:\/\/wx\d\.sinaimg\.cn\/[a-z0-9]+\/[A-Za-z0-9]+\.(?:jpg|jpeg|png|gif|webp)/gi)) {
+      for (const m of unescapeHtml(text).matchAll(
+        /https?:\/\/wx\d\.sinaimg\.cn\/[a-z0-9]+\/[A-Za-z0-9]+\.(?:jpg|jpeg|png|gif|webp)/gi
+      )) {
         const orig = weiboOrig(m[0]);
         const key = orig.split("/").pop();
-        if (!seen.has(key)) { seen.add(key); media.push({ type: "image", url: orig, width: null, height: null }); }
+        if (!seen.has(key)) {
+          seen.add(key);
+          media.push({ type: "image", url: orig, width: null, height: null });
+        }
       }
       if (media.length) return { author: null, caption: null, media };
-      lastErr = /Sina Visitor|passport/.test(text) ? "微博拦截了服务器访问（访客验证）" : "页面里没找到微博数据";
-    } catch (e) { lastErr = e.message; }
+      lastErr = /Sina Visitor|passport/.test(text)
+        ? "微博拦截了服务器访问（访客验证）"
+        : "页面里没找到微博数据";
+    } catch (e) {
+      lastErr = e.message;
+    }
   }
   throw new Error(lastErr || "微博解析失败");
 }
-
 async function resolvePost(parsed) {
   if (parsed.platform === "douyin") return resolveDouyin(parsed);
   if (parsed.platform === "xiaohongshu") return resolveXiaohongshu(parsed);
