@@ -449,7 +449,7 @@ function weiboStatusToMedia(status) {
     if (v)
       media.unshift({
         type: "video",
-        url: v,
+        url: String(v).replace(/^http:/, "https:"),
         width: null,
         height: null,
         thumbnail: pi.page_pic && pi.page_pic.url,
