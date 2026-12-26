@@ -1,4 +1,4 @@
-// 解析 IG / Threads / 抖音 / 小红书公开帖子链接，返回媒体直链 JSON。
+// 解析 IG / Threads / X / 抖音 / 小红书公开帖子链接，返回媒体直链 JSON。
 // 原理：抓取平台公开页面（embed / 分享页）HTML 中的结构化数据提取 CDN 媒体 URL。
 // 抖音视频用 play 接口（非 playwm）即无水印，并请求 1080p 最高档。
 // 不需要任何账号或密钥。仅支持公开帖子。
@@ -38,6 +38,12 @@ function parseInput(text) {
     if (m) return { platform: "xiaohongshu", code: m[1], url };
     return { platform: "xiaohongshu", short: true, url };
   }
+  if (host === "x.com" || host === "twitter.com" || host === "mobile.twitter.com") {
+    const m = path.match(/^\/([^/]+)\/status\/(\d+)/) || path.match(/^\/i\/web\/status\/(\d+)/);
+    if (m) return { platform: "x", handle: m.length>2?decodeURIComponent(m[1]):null, code: m[m.length-1] };
+    return null;
+  }
+  if (host === "t.co") return { platform: "x", short: true, url };
   if (host === "threads.com" || host === "threads.net") {
     let m = path.match(/^\/@([^/]+)\/post\/([A-Za-z0-9_-]+)/);
     if (m) return { platform: "threads", handle: decodeURIComponent(m[1]), code: m[2] };
@@ -290,9 +296,56 @@ async function resolveXiaohongshu(parsed) {
   );
 }
 
+// ---------- X (Twitter) ----------
+async function resolveX(parsed) {
+  // fxtwitter 公开接口，返回推文媒体直链；视频取最高码率，图片升原图
+  try {
+    const res = await fetch(`https://api.fxtwitter.com/status/${parsed.code}`, { headers: { "User-Agent": UA } });
+    if (res.ok) {
+      const data = await res.json();
+      const tweet = data && data.tweet;
+      const media = [];
+      const m = tweet && tweet.media;
+      if (m) {
+        for (const p of m.photos || []) {
+          let url = p.url || "";
+          if (url.includes("pbs.twimg.com")) url = url.split("?")[0] + "?format=jpg&name=orig";
+          if (url) media.push({ type: "image", url, width: p.width || null, height: p.height || null });
+        }
+        for (const v of m.videos || []) {
+          let url = v.url, width = v.width || null, height = v.height || null;
+          if (Array.isArray(v.variants) && v.variants.length) {
+            const mp4 = v.variants.filter(x => x.content_type === "video/mp4" || /\.mp4/.test(x.url || ""));
+            const top = (mp4.length ? mp4 : v.variants).slice().sort((a,b)=>(b.bitrate||0)-(a.bitrate||0))[0];
+            if (top && top.url) url = top.url;
+          }
+          if (url) media.push({ type: "video", url, width, height, thumbnail: v.thumbnail_url || null });
+        }
+      }
+      if (media.length) return { author: tweet.author && (tweet.author.name || tweet.author.screen_name), caption: tweet.text || null, media };
+      if (tweet) throw new Error("这条推文没有图片或视频");
+    }
+  } catch (e) { if (/没有图片/.test(e.message)) throw e; }
+  // vxtwitter 兜底
+  const res2 = await fetch(`https://api.vxtwitter.com/Twitter/status/${parsed.code}`, { headers: { "User-Agent": UA } });
+  if (!res2.ok) throw new Error(`X 解析失败 HTTP ${res2.status}`);
+  const d2 = await res2.json();
+  const media = [];
+  for (const item of d2.media_extended || []) {
+    if (item.type === "image") {
+      let url = item.url || "";
+      if (url.includes("pbs.twimg.com")) url = url.split("?")[0] + "?format=jpg&name=orig";
+      if (url) media.push({ type: "image", url, width: item.size && item.size.width, height: item.size && item.size.height });
+    } else if (item.url) media.push({ type: "video", url: item.url, width: item.size && item.size.width, height: item.size && item.size.height, thumbnail: item.thumbnail_url || null });
+  }
+  if (!media.length) throw new Error("这条推文没有图片或视频，或账号是私密的");
+  return { author: d2.user_name || null, caption: d2.text || null, media };
+}
+
 async function resolvePost(parsed) {
   if (parsed.platform === "douyin") return resolveDouyin(parsed);
   if (parsed.platform === "xiaohongshu") return resolveXiaohongshu(parsed);
+  if (parsed.platform === "x") return resolveX(parsed);
   const urls =
     parsed.platform === "instagram"
       ? [
@@ -336,7 +389,7 @@ async function handler(req, res) {
   if (!parsed) {
     return res.status(400).json({
       ok: false,
-      error: "没认出这是链接。支持 IG、Threads、抖音、小红书的帖子/分享链接，分享文字整段粘贴也可以。",
+      error: "没认出这是链接。支持 IG、Threads、X、抖音、小红书的帖子/分享链接，分享文字整段粘贴也可以。",
     });
   }
   try {
