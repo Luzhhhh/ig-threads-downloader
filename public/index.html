@@ -30,8 +30,8 @@
 <body>
 <main>
   <h1>无水印下载</h1>
-  <p class="sub">在 IG、Threads、X、微博、抖音或小红书里复制分享链接，整段文字粘贴到这里，就能下载无水印高清原图和视频，多图会全部抓下来。仅支持公开帖子。</p>
-  <textarea id="input" placeholder="粘贴链接，分享文字里带链接也可以"></textarea>
+  <p class="sub">在 IG、Threads、X、微博、抖音或小红书里复制分享链接，整段文字粘贴到这里，就能下载无水印高清原图和视频，多图会全部抓下来。批量：一次粘多个链接，全部解析后一键下载。仅支持公开帖子。</p>
+  <textarea id="input" placeholder="粘贴链接，一次可以粘很多个（每行一个），分享文字里带链接也可以"></textarea>
   <div class="row">
     <button class="ghost" id="paste">粘贴链接</button>
     <button class="primary" id="go">解析并下载</button>
@@ -148,21 +148,49 @@ $("paste").onclick = async () => {
   try { $("input").value = await navigator.clipboard.readText(); }
   catch { $("err").textContent = "读不到剪贴板，长按输入框手动粘贴吧。"; }
 };
+async function resolveOne(text){
+  const res = await fetch("/api/resolve", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ text }) });
+  const data = await res.json();
+  if (!data.ok) throw new Error(data.error || "解析失败");
+  return Object.assign({}, data, { at: Date.now() });
+}
 $("go").onclick = async () => {
   const text = $("input").value.trim();
   $("err").textContent = "";
   if (!text) { $("err").textContent = "请先粘贴链接。"; return; }
-  $("go").disabled = true; $("go").textContent = "解析中…";
-  try {
-    const res = await fetch("/api/resolve", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ text }) });
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.error || "解析失败，请稍后再试。");
-    current = Object.assign({}, data, { at: Date.now() });
-    renderPost(current, $("result"));
-    const list = loadHistory().filter(p => !(p.platform === current.platform && p.code === current.code));
-    list.unshift(current); saveHistory(list); renderHistory();
-  } catch (e) { $("err").textContent = e.message; }
+  const urls = [...new Set((text.match(/https?:\/\/[^\s"'<>]+/gi) || []).map(u => u.replace(/[.,;，。]+$/, "")))];
+  const inputs = urls.length > 1 ? urls : [text];
+  $("go").disabled = true;
+  const posts = [], fails = [];
+  for (let i = 0; i < inputs.length; i++) {
+    $("go").textContent = inputs.length > 1 ? "解析中 " + (i+1) + "/" + inputs.length + "…" : "解析中…";
+    try { posts.push(await resolveOne(inputs[i])); }
+    catch (e) { fails.push("第 " + (i+1) + " 个：" + e.message); }
+  }
   $("go").disabled = false; $("go").textContent = "解析并下载";
+  if (!posts.length) { $("err").textContent = fails.join("；") || "解析失败，请稍后再试。"; return; }
+  current = posts[0];
+  const mount = $("result"); mount.innerHTML = "";
+  if (posts.length > 1) {
+    const total = posts.reduce((n, p) => n + p.media.length, 0);
+    const bar = document.createElement("div"); bar.className = "card";
+    const allBtn = document.createElement("button"); allBtn.className = "save";
+    allBtn.textContent = "一键下载全部（" + posts.length + " 个帖子 · " + total + " 个文件）";
+    allBtn.onclick = () => doSave(allBtn, async () => {
+      const files = [];
+      for (const p of posts) for (let i = 0; i < p.media.length; i++) files.push(await fetchFile(p, p.media[i], i));
+      return files;
+    });
+    bar.appendChild(allBtn); mount.appendChild(bar);
+  }
+  for (const p of posts) { const slot = document.createElement("div"); mount.appendChild(slot); renderPost(p, slot); }
+  if (fails.length) $("err").textContent = "有 " + fails.length + " 个没解析成功：" + fails.join("；");
+  let list = loadHistory();
+  for (const p of posts.slice().reverse()) {
+    list = list.filter(x => !(x.platform === p.platform && x.code === p.code));
+    list.unshift(p);
+  }
+  saveHistory(list); renderHistory();
 };
 renderHistory();
 </script>
