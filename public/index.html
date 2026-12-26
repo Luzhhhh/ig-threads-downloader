@@ -88,12 +88,38 @@ async function doSave(btn, makeFiles){
   finally { saving = false; setSaveButtons(false); }
 }
 function saveOne(post, item, i, btn){ return doSave(btn, async () => [await fetchFile(post, item, i)]); }
+async function fetchMany(list){
+  const files = new Array(list.length); let idx = 0;
+  async function worker(){ while (idx < list.length) { const k = idx++; files[k] = await fetchFile(list[k].post, list[k].item, list[k].i); } }
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  return files;
+}
+// iOS 分享一次太多文件会失败：分批，每批最多 8 个，点一次存一批
+function saveChunked(btn, list){
+  const CHUNK = 8;
+  let done = 0;
+  const total = list.length;
+  const label = () => done === 0 ? "一键下载全部（" + total + " 个文件，分批存）" : "继续存下一批（已存 " + done + "/" + total + "）";
+  btn.textContent = label(); btn.dataset.label = btn.textContent;
+  btn.onclick = async () => {
+    if (saving) return;
+    saving = true; $("err").textContent = ""; setSaveButtons(true, btn);
+    try {
+      const slice = list.slice(done, done + CHUNK);
+      const files = await fetchMany(slice);
+      if (navigator.canShare && navigator.canShare({ files })) await navigator.share({ files });
+      else for (const f of files) { const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); }
+      done += slice.length;
+      if (done >= total) { btn.textContent = "全部存完了（" + total + " 个文件）"; btn.dataset.label = btn.textContent; btn.disabled = true; }
+      else { btn.textContent = label(); btn.dataset.label = btn.textContent; $("err").textContent = "已存 " + done + "/" + total + "，再点一次按钮存下一批。"; }
+    } catch (e) { handleSaveError(e); }
+    finally { saving = false; if (done < total) setSaveButtons(false); }
+  };
+}
 function saveAll(post, btn){
-  return doSave(btn, async () => {
-    const files = [];
-    for (let i = 0; i < post.media.length; i++) files.push(await fetchFile(post, post.media[i], i));
-    return files;
-  });
+  const list = post.media.map((item, i) => ({ post, item, i }));
+  if (list.length > 8) return saveChunked(btn, list);
+  return doSave(btn, () => fetchMany(list));
 }
 function mediaSummary(post){
   const videos = post.media.filter(m => m.type === "video").length;
@@ -176,11 +202,10 @@ $("go").onclick = async () => {
     const bar = document.createElement("div"); bar.className = "card";
     const allBtn = document.createElement("button"); allBtn.className = "save";
     allBtn.textContent = "一键下载全部（" + posts.length + " 个帖子 · " + total + " 个文件）";
-    allBtn.onclick = () => doSave(allBtn, async () => {
-      const files = [];
-      for (const p of posts) for (let i = 0; i < p.media.length; i++) files.push(await fetchFile(p, p.media[i], i));
-      return files;
-    });
+    const list = [];
+    for (const p of posts) p.media.forEach((item, i) => list.push({ post: p, item, i }));
+    if (list.length > 8) saveChunked(allBtn, list);
+    else allBtn.onclick = () => doSave(allBtn, () => fetchMany(list));
     bar.appendChild(allBtn); mount.appendChild(bar);
   }
   for (const p of posts) { const slot = document.createElement("div"); mount.appendChild(slot); renderPost(p, slot); }
