@@ -37,13 +37,20 @@ async function handler(req, res) {
     const ext = isVideo ? "mp4" : (/\.png(\?|$)/i.test(target.pathname) ? "png" : /\.gif(\?|$)/i.test(target.pathname) ? "gif" : "jpg");
     const filename = safeName(req.query.name, `media.${ext}`);
     const finalName = filename.toLowerCase().endsWith("." + ext) ? filename : `${filename}.${ext}`;
-    const buf = Buffer.from(await upstream.arrayBuffer());
-
     res.setHeader("Content-Type", isVideo ? "video/mp4" : ext === "png" ? "image/png" : ext === "gif" ? "image/gif" : "image/jpeg");
-    res.setHeader("Content-Length", buf.length);
+    const len = upstream.headers.get("content-length");
+    if (len) res.setHeader("Content-Length", len);
     res.setHeader("Content-Disposition", `attachment; filename="${encodeURIComponent(finalName)}"`);
     res.setHeader("Cache-Control", "public, max-age=3600");
-    return res.status(200).send(buf);
+    res.status(200);
+    // 流式转发：大视频不整段缓冲，避免函数超时/内存爆
+    const reader = upstream.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!res.write(Buffer.from(value))) await new Promise(r => res.once("drain", r));
+    }
+    return res.end();
   } catch (e) {
     return res.status(502).json({ ok: false, error: "下载失败，请稍后再试。", detail: e.message });
   }
