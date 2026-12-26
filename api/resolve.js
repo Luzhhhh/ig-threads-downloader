@@ -44,6 +44,11 @@ function parseInput(text) {
     return null;
   }
   if (host === "t.co") return { platform: "x", short: true, url };
+  if (host === "weibo.com" || host === "m.weibo.cn" || host === "weibo.cn" || host.endsWith(".weibo.com")) {
+    let m = path.match(/^\/status\/(\w+)/) || path.match(/^\/\d+\/([A-Za-z0-9]+)/) || path.match(/^\/detail\/(\w+)/);
+    if (m) return { platform: "weibo", code: m[1], url };
+    return { platform: "weibo", short: true, url };
+  }
   if (host === "threads.com" || host === "threads.net") {
     let m = path.match(/^\/@([^/]+)\/post\/([A-Za-z0-9_-]+)/);
     if (m) return { platform: "threads", handle: decodeURIComponent(m[1]), code: m[2] };
@@ -342,10 +347,67 @@ async function resolveX(parsed) {
   return { author: d2.user_name || null, caption: d2.text || null, media };
 }
 
+// ---------- 微博 ----------
+function weiboOrig(url) {
+  if (!url) return url;
+  let u = url.startsWith("//") ? "https:" + url : url;
+  // sinaimg 路径段决定尺寸：thumbnail/bmiddle/mw690/large -> orignal（微博拼写）原图
+  u = u.replace(/\/(thumbnail|bmiddle|mw690|mw1024|large|orj360|orj480|orj720|orj1080)\//, "/orignal/");
+  return u;
+}
+async function resolveWeibo(parsed) {
+  const headers = { "User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9", Referer: "https://m.weibo.cn/" };
+  const urls = [
+    `https://m.weibo.cn/statuses/show?id=${parsed.code}`,
+    `https://m.weibo.cn/api/statuses/show?id=${parsed.code}`,
+    `https://m.weibo.cn/status/${parsed.code}`,
+  ];
+  let lastErr = null;
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { headers });
+      if (!res.ok) { lastErr = `HTTP ${res.status}`; continue; }
+      const text = await res.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch {}
+      const status = data && (data.data || data);
+      const media = [];
+      if (status && (status.pics || status.pic_ids || status.page_info)) {
+        for (const pic of status.pics || []) {
+          const raw = (pic.large && pic.large.url) || pic.url || (pic.pid && `https://wx1.sinaimg.cn/large/${pic.pid}.jpg`);
+          if (raw) media.push({ type: "image", url: weiboOrig(raw), width: (pic.large && pic.large.geo && pic.large.geo.width) || null, height: (pic.large && pic.large.geo && pic.large.geo.height) || null });
+        }
+        if (!media.length && Array.isArray(status.pic_ids)) {
+          for (const pid of status.pic_ids) media.push({ type: "image", url: `https://wx1.sinaimg.cn/orignal/${pid}.jpg`, width: null, height: null });
+        }
+        const pi = status.page_info;
+        if (pi && pi.media_info) {
+          const v = pi.media_info.stream_url_hd || pi.media_info.stream_url || pi.media_info.mp4_hd_url || pi.media_info.mp4_sd_url;
+          if (v) media.unshift({ type: "video", url: v, width: null, height: null, thumbnail: pi.page_pic && pi.page_pic.url });
+        }
+        if (media.length) {
+          return { author: status.user && status.user.screen_name, caption: String(status.text || "").replace(/<[^>]+>/g, "").slice(0, 300) || null, media };
+        }
+      }
+      // HTML 兜底：提取 sinaimg 图片并升原图，去重
+      const seen = new Set();
+      for (const m of unescapeHtml(text).matchAll(/https?:\/\/wx\d\.sinaimg\.cn\/[a-z0-9]+\/[A-Za-z0-9]+\.(?:jpg|jpeg|png|gif|webp)/gi)) {
+        const orig = weiboOrig(m[0]);
+        const key = orig.split("/").pop();
+        if (!seen.has(key)) { seen.add(key); media.push({ type: "image", url: orig, width: null, height: null }); }
+      }
+      if (media.length) return { author: null, caption: null, media };
+      lastErr = /Sina Visitor|passport/.test(text) ? "微博拦截了服务器访问（访客验证）" : "页面里没找到微博数据";
+    } catch (e) { lastErr = e.message; }
+  }
+  throw new Error(lastErr || "微博解析失败");
+}
+
 async function resolvePost(parsed) {
   if (parsed.platform === "douyin") return resolveDouyin(parsed);
   if (parsed.platform === "xiaohongshu") return resolveXiaohongshu(parsed);
   if (parsed.platform === "x") return resolveX(parsed);
+  if (parsed.platform === "weibo") return resolveWeibo(parsed);
   const urls =
     parsed.platform === "instagram"
       ? [
@@ -389,7 +451,7 @@ async function handler(req, res) {
   if (!parsed) {
     return res.status(400).json({
       ok: false,
-      error: "没认出这是链接。支持 IG、Threads、X、抖音、小红书的帖子/分享链接，分享文字整段粘贴也可以。",
+      error: "没认出这是链接。支持 IG、Threads、X、微博、抖音、小红书的帖子/分享链接，分享文字整段粘贴也可以。",
     });
   }
   try {
@@ -411,7 +473,7 @@ async function handler(req, res) {
   } catch (e) {
     return res.status(502).json({
       ok: false,
-      error: parsed.platform === "xiaohongshu" ? e.message : "解析失败：帖子可能是私密/已删除，或平台临时限流。确认是公开帖子后稍等一会儿再试。",
+      error: (parsed.platform === "xiaohongshu" || parsed.platform === "weibo") ? e.message : "解析失败：帖子可能是私密/已删除，或平台临时限流。确认是公开帖子后稍等一会儿再试。",
       detail: e.message,
     });
   }
