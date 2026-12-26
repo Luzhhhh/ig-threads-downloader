@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>IG / Threads / 抖音 / 小红书 无水印下载</title>
+<title>IG / Threads / X / 抖音 / 小红书 无水印下载</title>
 <style>
   *{box-sizing:border-box} body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#faf7f5;color:#1c1c1e}
   main{max-width:640px;margin:0 auto;padding:24px 16px 48px}
@@ -30,7 +30,7 @@
 <body>
 <main>
   <h1>无水印下载</h1>
-  <p class="sub">在 IG、Threads、抖音或小红书里复制分享链接，整段文字粘贴到这里，就能下载无水印高清原图和视频，多图会全部抓下来。仅支持公开帖子。</p>
+  <p class="sub">在 IG、Threads、X、抖音或小红书里复制分享链接，整段文字粘贴到这里，就能下载无水印高清原图和视频，多图会全部抓下来。仅支持公开帖子。</p>
   <textarea id="input" placeholder="粘贴链接，分享文字里带链接也可以"></textarea>
   <div class="row">
     <button class="ghost" id="paste">粘贴链接</button>
@@ -103,7 +103,7 @@ function mediaSummary(post){
   return images + " 张图";
 }
 function renderPost(post, mount){
-  const badges = {threads:'<span class="badge th">Threads</span>', douyin:'<span class="badge dy">抖音</span>', xiaohongshu:'<span class="badge xhs">小红书</span>'};
+  const badges = {threads:'<span class="badge th">Threads</span>', douyin:'<span class="badge dy">抖音</span>', xiaohongshu:'<span class="badge xhs">小红书</span>', x:'<span class="badge th">X</span>'};
   const badge = badges[post.platform] || '<span class="badge ig">IG</span>';
   const card = document.createElement("div"); card.className = "card";
   card.innerHTML = "<div><strong>" + String(post.author || post.handle || "未知").replace(/</g,"&lt;") + "</strong> " + badge + "</div>" +
@@ -135,7 +135,7 @@ function renderHistory(){
   const box = $("history"); box.innerHTML = list.length ? "" : '<p class="meta">还没有记录。</p>';
   list.forEach((post, idx) => {
     const row = document.createElement("div"); row.className = "hist-item";
-    const names = {threads:"Threads", douyin:"抖音", xiaohongshu:"小红书", instagram:"IG"};
+    const names = {threads:"Threads", douyin:"抖音", xiaohongshu:"小红书", instagram:"IG", x:"X"};
     row.innerHTML = "<span>[" + (names[post.platform] || post.platform) + "] @" + (post.author || post.handle || "未知") + " · " + post.media.length + " 个文件</span>";
     const open = document.createElement("button"); open.className = "ghost"; open.textContent = "打开";
     open.onclick = () => { current = post; renderPost(post, $("result")); window.scrollTo({top:0,behavior:"smooth"}); };
