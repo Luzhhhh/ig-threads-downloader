@@ -105,7 +105,10 @@ function saveChunked(btn, list){
     if (saving) return;
     saving = true; $("err").textContent = ""; setSaveButtons(true, btn);
     try {
-      const slice = list.slice(done, done + CHUNK);
+      let slice = list.slice(done, done + CHUNK);
+      const vidAt = slice.findIndex(x => x.item.type === "video");
+      if (vidAt === 0) slice = slice.slice(0, 1); // 视频单独存一批
+      else if (vidAt > 0) slice = slice.slice(0, vidAt);
       const files = await fetchMany(slice);
       if (navigator.canShare && navigator.canShare({ files })) await navigator.share({ files });
       else for (const f of files) { const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); }
