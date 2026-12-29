@@ -50,6 +50,13 @@ function parseInput(text) {
     if (m) return { platform: "weibo", code: m[1], url };
     return { platform: "weibo", short: true, url };
   }
+  if (host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be" || host === "youtube-nocookie.com") {
+    let m = path.match(/^\/(?:shorts|live|embed|v)\/([A-Za-z0-9_-]{6,20})/);
+    if (!m && host === "youtu.be") m = path.match(/^\/([A-Za-z0-9_-]{6,20})/);
+    if (!m) { const v = u.searchParams.get("v"); if (v) m = [null, v]; }
+    if (m) return { platform: "youtube", code: m[1] };
+    return null;
+  }
   if (host === "threads.com" || host === "threads.net") {
     let m = path.match(/^\/@([^/]+)\/post\/([A-Za-z0-9_-]+)/);
     if (m) return { platform: "threads", handle: decodeURIComponent(m[1]), code: m[2] };
@@ -538,7 +545,32 @@ async function resolveWeibo(parsed) {
   }
   throw new Error(lastErr || "微博解析失败");
 }
+async function resolveYoutube(parsed) {
+  const res = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ videoId: parsed.code, context: { client: {
+      clientName: "IOS", clientVersion: "20.11.6", deviceMake: "Apple", deviceModel: "iPhone16,2",
+      osName: "iOS", osVersion: "18.3.2.22D82", hl: "zh", gl: "HK" } } }),
+  });
+  if (!res.ok) throw new Error("YouTube 接口 HTTP " + res.status);
+  const data = await res.json();
+  const status = data.playabilityStatus && data.playabilityStatus.status;
+  if (status && status !== "OK") throw new Error("这个视频下不了（" + status + "），可能是私密/年龄限制/地区限制。");
+  const vd = data.videoDetails || {};
+  const ad = ((data.streamingData || {}).adaptiveFormats || []).filter(f => f.url && /^video\/mp4/.test(f.mimeType || ""));
+  const top = ad.filter(f => Math.min(f.width||9999,f.height||9999) <= 1080).sort((a,b)=>Math.min(b.width||0,b.height||0)-Math.min(a.width||0,a.height||0))[0];
+  return {
+    author: vd.author || null,
+    caption: vd.title || null,
+    media: [{ type: "video", url: "/api/yt?id=" + parsed.code,
+      width: top ? top.width : null, height: top ? top.height : null,
+      thumbnail: "https://i.ytimg.com/vi/" + parsed.code + "/hqdefault.jpg" }],
+  };
+}
+
 async function resolvePost(parsed) {
+  if (parsed.platform === "youtube") return resolveYoutube(parsed);
   if (parsed.platform === "douyin") return resolveDouyin(parsed);
   if (parsed.platform === "xiaohongshu") return resolveXiaohongshu(parsed);
   if (parsed.platform === "x") return resolveX(parsed);
@@ -586,7 +618,7 @@ async function handler(req, res) {
   if (!parsed) {
     return res.status(400).json({
       ok: false,
-      error: "没认出这是链接。支持 IG、Threads、X、微博、抖音、小红书的帖子/分享链接，分享文字整段粘贴也可以。",
+      error: "没认出这是链接。支持 IG、Threads、X、微博、抖音、小红书、YouTube 的帖子/分享链接，分享文字整段粘贴也可以。",
     });
   }
   try {
@@ -608,7 +640,7 @@ async function handler(req, res) {
   } catch (e) {
     return res.status(502).json({
       ok: false,
-      error: (parsed.platform === "xiaohongshu" || parsed.platform === "weibo") ? e.message : "解析失败：帖子可能是私密/已删除，或平台临时限流。确认是公开帖子后稍等一会儿再试。",
+      error: (parsed.platform === "xiaohongshu" || parsed.platform === "weibo" || parsed.platform === "youtube") ? e.message : "解析失败：帖子可能是私密/已删除，或平台临时限流。确认是公开帖子后稍等一会儿再试。",
       detail: e.message,
     });
   }
