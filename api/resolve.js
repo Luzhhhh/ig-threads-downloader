@@ -546,15 +546,9 @@ async function resolveWeibo(parsed) {
   throw new Error(lastErr || "微博解析失败");
 }
 async function resolveYoutube(parsed) {
-  const res = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ videoId: parsed.code, context: { client: {
-      clientName: "IOS", clientVersion: "20.11.6", deviceMake: "Apple", deviceModel: "iPhone16,2",
-      osName: "iOS", osVersion: "18.3.2.22D82", hl: "zh", gl: "HK" } } }),
-  });
-  if (!res.ok) throw new Error("YouTube 接口 HTTP " + res.status);
-  const data = await res.json();
+  const { innertube } = require("./ytclients.js");
+  const data = await innertube(parsed.code);
+  if (!data) throw new Error("YouTube 接口没响应，稍后再试。");
   const status = data.playabilityStatus && data.playabilityStatus.status;
   if (status && status !== "OK") throw new Error("这个视频下不了（" + status + "），可能是私密/年龄限制/地区限制。");
   const vd = data.videoDetails || {};

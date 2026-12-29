@@ -4,22 +4,7 @@ let ffmpegPath = null;
 try { ffmpegPath = require("ffmpeg-static"); } catch {}
 const fs = require("fs"); const os = require("os"); const path = require("path");
 
-async function innertube(videoId) {
-  const res = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      videoId,
-      context: { client: {
-        clientName: "IOS", clientVersion: "20.11.6",
-        deviceMake: "Apple", deviceModel: "iPhone16,2",
-        osName: "iOS", osVersion: "18.3.2.22D82", hl: "zh", gl: "HK",
-      } },
-    }),
-  });
-  if (!res.ok) throw new Error("YouTube 接口 HTTP " + res.status);
-  return res.json();
-}
+const { innertube } = require("./ytclients.js");
 
 function pickFormats(data) {
   const sd = data.streamingData || {};
