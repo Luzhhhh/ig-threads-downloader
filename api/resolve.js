@@ -237,11 +237,11 @@ function parseInitialState(html) {
   try { return JSON.parse(m[1].replace(/:undefined/g, ":null")); } catch { return null; }
 }
 
-// 小红书图片升清：去掉 !nd_xxx 缩放后缀和 imageView2 参数，拿原图
+// 小红书图片升清：去掉 !nd_xxx / !rnxxx 缩放后缀和 imageView2 参数，拿原图；http 升 https（代理只收 https）
 function xhsHdImage(url) {
   if (!url) return url;
-  let u = url.startsWith("//") ? "https:" + url : url;
-  u = u.replace(/!nd_[^/?]+/, "").replace(/([?&])imageView2[^&]*/g, "$1").replace(/[?&]$/, "");
+  let u = url.startsWith("//") ? "https:" + url : url.replace(/^http:\/\//, "https://");
+  u = u.replace(/!(?:nd_|rn)[^/?]+/, "").replace(/([?&])imageView2[^&]*/g, "$1").replace(/[?&]$/, "");
   return u;
 }
 
@@ -253,10 +253,12 @@ async function resolveXiaohongshu(parsed) {
     `https://www.xiaohongshu.com/discovery/item/${parsed.code}${token}`,
   ].filter(Boolean))];
   let lastErr = null;
+  // 桌面 UA 会被跳到 rednote 登录页（无笔记数据），手机 UA 才能拿到分享页；桌面留作兜底
   for (const url of urls) {
+   for (const ua of [UA, DESKTOP_UA]) {
     try {
       const res = await fetch(url, {
-        headers: { "User-Agent": DESKTOP_UA, "Accept-Language": "zh-CN,zh;q=0.9" },
+        headers: { "User-Agent": ua, "Accept-Language": "zh-CN,zh;q=0.9" },
       });
       if (!res.ok) { lastErr = `HTTP ${res.status}`; continue; }
       const html = await res.text();
@@ -271,7 +273,7 @@ async function resolveXiaohongshu(parsed) {
         for (const img of note.imageList || []) {
           let best = null;
           if (Array.isArray(img.infoList) && img.infoList.length) {
-            const dft = img.infoList.find(i => i.imageScene === "WB_DFT") || img.infoList[img.infoList.length - 1];
+            const dft = img.infoList.find(i => i.imageScene === "WB_DFT") || img.infoList.find(i => i.imageScene === "H5_DTL") || img.infoList.find(i => !/PRV/.test(i.imageScene || "")) || img.infoList[img.infoList.length - 1];
             best = dft && dft.url;
           }
           best = best || img.urlDefault || img.urlPre || img.url;
@@ -302,6 +304,7 @@ async function resolveXiaohongshu(parsed) {
       }
       lastErr = "页面里没找到笔记数据";
     } catch (e) { lastErr = e.message; }
+   }
   }
   throw new Error(
     (lastErr || "小红书解析失败") +
