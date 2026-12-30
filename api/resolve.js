@@ -237,11 +237,12 @@ function parseInitialState(html) {
   try { return JSON.parse(m[1].replace(/:undefined/g, ":null")); } catch { return null; }
 }
 
-// 小红书图片升清：去掉 !nd_xxx / !rnxxx 缩放后缀和 imageView2 参数，拿原图；http 升 https（代理只收 https）
+// 小红书图片升清：去掉 !nd_xxx 缩放后缀和 imageView2 参数，拿原图；http 升 https（代理只收 https）。
+// 注意 !rnxxx 后缀不能去，rednotecdn 去掉会 403（2026-12-31 实测）。
 function xhsHdImage(url) {
   if (!url) return url;
   let u = url.startsWith("//") ? "https:" + url : url.replace(/^http:\/\//, "https://");
-  u = u.replace(/!(?:nd_|rn)[^/?]+/, "").replace(/([?&])imageView2[^&]*/g, "$1").replace(/[?&]$/, "");
+  u = u.replace(/!nd_[^/?]+/, "").replace(/([?&])imageView2[^&]*/g, "$1").replace(/[?&]$/, "");
   return u;
 }
 
