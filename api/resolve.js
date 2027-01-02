@@ -92,11 +92,17 @@ async function resolveShort(url) {
 const resolveThreadsShort = resolveShort;
 
 function unescapeHtml(s) {
-  return s
-    .replace(/\\u0026/g, "&")
-    .replace(/\\\//g, "/")
-    .replace(/&amp;/g, "&")
-    .replace(/\\"/g, '"');
+  // embed 页的 JSON 是双重转义的（\\\"），要解两遍才得到正常引号
+  let out = s;
+  for (let i = 0; i < 4 && /\\["/]/.test(out); i++) {
+    out = out
+      .replace(/\\u0026/g, "&")
+      .replace(/\\u00253D/g, "%3D")
+      .replace(/\\\//g, "/")
+      .replace(/&amp;/g, "&")
+      .replace(/\\"/g, '"');
+  }
+  return out;
 }
 
 // 从 embed HTML 中提取媒体。策略：
@@ -118,6 +124,31 @@ function extractMedia(html) {
     seen.add(key);
     items.push({ type, url, width: width || null, height: height || null });
   }
+
+  // IG 轮播（GraphSidecar）：按 edge_sidecar_to_children 的顺序逐个取，
+  // 视频页取 video_url（不是封面 display_url），图片页取 display_url。
+  // 不能走下面的通用正则：它会把视频封面当图片、漏掉视频，还会混入推荐帖。
+  const sidecarAt = text.indexOf('"edge_sidecar_to_children"');
+  if (sidecarAt >= 0) {
+    const rest = text.slice(sidecarAt);
+    for (const chunk of rest.split('{"node":{').slice(1)) {
+      const isVideo = /"is_video"\s*:\s*true/.test(chunk.slice(0, 400));
+      const dim = chunk.match(/"dimensions"\s*:\s*\{"height"\s*:\s*(\d+)\s*,\s*"width"\s*:\s*(\d+)\}/);
+      if (isVideo) {
+        const v = chunk.match(/"video_url"\s*:\s*"([^"]+)"/);
+        if (v) add("video", v[1], dim && +dim[2], dim && +dim[1]);
+      } else {
+        const d = chunk.match(/"display_url"\s*:\s*"([^"]+)"/);
+        if (d) add("image", d[1], dim && +dim[2], dim && +dim[1]);
+      }
+      // 节点区结束（后面是 caption/likes 等），避免扫到推荐帖
+      if (chunk.includes('"edge_media_to_caption"')) break;
+    }
+    if (items.length) return items;
+  }
+  // 单视频帖：video_url 优先于封面
+  for (const m of text.matchAll(/"video_url"\s*:\s*"([^"]+)"/g)) add("video", m[1]);
+  if (items.length) return items;
 
   // video_versions: [{url,width,height},...] 取每组第一个（最高清）
   for (const m of text.matchAll(/"video_versions"\s*:\s*\[([^\]]+)\]/g)) {
@@ -197,7 +228,8 @@ async function resolveDouyin(parsed) {
           media.push({ type: "image", url: best, width: img.width || null, height: img.height || null });
         }
       }
-      const v = item.video;
+      // 图文帖的 item.video 是图片轮播合成的视频，不要混进去，只给图片
+      const v = media.length ? null : item.video;
       if (v && (v.play_addr || v.bit_rate)) {
         let url = null, width = v.width || null, height = v.height || null;
         if (Array.isArray(v.bit_rate) && v.bit_rate.length) {
